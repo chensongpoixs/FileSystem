@@ -5,6 +5,10 @@ python>=3.7
 
 # 必需依赖
 protobuf>=3.20.0
+flask>=2.0.0           # Web 服务器框架
+flask-socketio>=5.0.0  # WebSocket 支持
+psutil>=5.8.0           # 系统信息获取（CPU、内存等）
+eventlet>=0.33.0       # WebSocket 异步支持（可选，用于生产环境）
 
 # 可选开发工具
 # black>=22.0.0          # 代码格式化

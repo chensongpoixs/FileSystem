@@ -39,13 +39,19 @@ from enum import IntEnum
 from typing import Dict, Any, Optional
 
 # 导入 protobuf 生成的模块
+import sys
+import os
+# 添加项目根目录到 Python 路径，以便导入 message_pb2
+project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, project_root)
+
 try:
     import message_pb2
 except ImportError:
     # 如果还没有生成，提示用户先运行生成脚本
     raise ImportError(
-        "请先运行 'python generate_protobuf.py' 生成 protobuf 模块，"
-        "或使用 'protoc --python_out=. message.proto' 命令生成"
+        "请先运行 'python scripts/generate_protobuf.py' 生成 protobuf 模块，"
+        "或使用 'protoc --python_out=. proto/message.proto' 命令生成"
     )
 
 

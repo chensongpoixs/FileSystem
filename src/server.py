@@ -40,13 +40,19 @@ import time
 import uuid
 import os
 import platform
+import logging
 from datetime import datetime
 from collections import defaultdict
+import sys
+# 添加 src 目录到 Python 路径
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from protocol import (
     Protocol, Message, MessageType, ProtocolException,
     create_login_response, create_room_message, create_directory_response,
     create_file_operation_response
 )
+from logger import get_server_logger
 
 
 class Room:
@@ -74,7 +80,7 @@ class Room:
     @note 房间支持多个用户同时在线（无人数限制）
     @note 房间密码用于验证用户加入权限
     """
-    def __init__(self, room_id: str, room_name: str, room_password: str):
+    def __init__(self, room_id: str, room_name: str, room_password: str, logger=None):
         """
         @author chensong
         @date 2025-04-26
@@ -95,6 +101,7 @@ class Room:
         self.connections = {}  # {connection_id: client_socket}
         self.connection_info = {}  # {connection_id: {'username': username}}
         self.created_time = time.time()
+        self.logger = logger  # 日志记录器（可选）
     
     def add_connection(self, connection_id: int, client_socket: socket.socket, username: str = ""):
         """
@@ -118,8 +125,12 @@ class Room:
         @endcode
         """
         self.connections[connection_id] = client_socket
-        self.connection_info[connection_id] = {'username': username}
-        print(f"[房间 {self.room_name}] 连接 {connection_id} ({username}) 加入，当前人数: {len(self.connections)}")
+        self.connection_info[connection_id] = {
+            'username': username,
+            'join_time': time.strftime('%Y-%m-%d %H:%M:%S')
+        }
+        if self.logger:
+            self.logger.info(f"[房间 {self.room_name}] 连接 {connection_id} ({username}) 加入，当前人数: {len(self.connections)}")
     
     def remove_connection(self, connection_id: int):
         """
@@ -145,7 +156,8 @@ class Room:
             del self.connections[connection_id]
             if connection_id in self.connection_info:
                 del self.connection_info[connection_id]
-            print(f"[房间 {self.room_name}] 连接 {connection_id} ({username}) 离开，当前人数: {len(self.connections)}")
+            if self.logger:
+                self.logger.info(f"[房间 {self.room_name}] 连接 {connection_id} ({username}) 离开，当前人数: {len(self.connections)}")
     
     def get_connection_list(self) -> list:
         """
@@ -226,7 +238,7 @@ class Room:
                     Protocol.send_message(sock, message)
                     sent_count += 1
                 except Exception as e:
-                    print(f"[房间 {self.room_name}] 向连接 {conn_id} 发送消息失败: {e}")
+                    self.logger.info(f"[房间 {self.room_name}] 向连接 {conn_id} 发送消息失败: {e}")
         return sent_count
     
     def send_to(self, connection_id: int, message: Message):
@@ -258,7 +270,7 @@ class Room:
                 Protocol.send_message(self.connections[connection_id], message)
                 return True
             except Exception as e:
-                print(f"[房间 {self.room_name}] 向连接 {connection_id} 发送消息失败: {e}")
+                self.logger.info(f"[房间 {self.room_name}] 向连接 {connection_id} 发送消息失败: {e}")
                 return False
         return False
 
@@ -314,6 +326,7 @@ class SocketServer:
         self.server_socket = None
         self.running = False
         self.clients = []
+        self.start_time = time.time()  # 记录启动时间，用于计算运行时长
         
         # 房间管理
         self.rooms = {}  # {room_id: Room}
@@ -323,6 +336,17 @@ class SocketServer:
         self.connections = {}  # {connection_id: {'socket': socket, 'room_id': room_id, 'username': username}}
         self.connection_counter = 0
         self.connection_lock = threading.Lock()
+        
+        # Web服务器（可选）
+        self.web_server = None
+        
+        # 日志系统
+        self.logger = get_server_logger(log_dir='logs', level=logging.INFO, backup_count=7)
+        self.logger.info(f"Socket服务器初始化: host={host}, port={port}")
+        
+        # 日志系统
+        self.logger = get_server_logger(log_dir='logs', level=logging.INFO, backup_count=7)
+        self.logger.info(f"Socket服务器初始化: host={host}, port={port}")
     
     def generate_connection_id(self) -> int:
         """
@@ -391,10 +415,10 @@ class SocketServer:
         
         # 创建新房间
         room_id = str(uuid.uuid4())
-        room = Room(room_id, room_name, room_password)
+        room = Room(room_id, room_name, room_password, logger=self.logger)
         self.rooms[room_id] = room
         self.room_by_name[room_name] = room
-        print(f"[服务器] 创建新房间: {room_name} (ID: {room_id})")
+        self.logger.info(f"[服务器] 创建新房间: {room_name} (ID: {room_id})")
         return room
     
     def start(self):
@@ -438,14 +462,17 @@ class SocketServer:
             self.server_socket.listen(10)
             
             self.running = True
+            self.start_time = time.time()  # 更新启动时间
             
-            print("=" * 50)
-            print("      Python Socket 服务器 (房间版)")
-            print("=" * 50)
-            print(f"监听地址: {self.host}:{self.port}")
-            print("按 Ctrl+C 停止服务器")
-            print("=" * 50)
-            print("[服务器] 服务器已启动，等待连接...\n")
+            self.logger.info("=" * 50)
+            self.logger.info("      Python Socket 服务器 (房间版)")
+            self.logger.info("=" * 50)
+            self.logger.info(f"监听地址: {self.host}:{self.port}")
+            if self.web_server:
+                self.logger.info(f"Web监控: http://{self.web_server.host}:{self.web_server.port}")
+            self.logger.info("按 Ctrl+C 停止服务器")
+            self.logger.info("=" * 50)
+            self.logger.info("[服务器] 服务器已启动，等待连接...")
             
             # 接受客户端连接
             while self.running:
@@ -467,12 +494,12 @@ class SocketServer:
                     continue
                 except Exception as e:
                     if self.running:
-                        print(f"[服务器] 错误: {e}")
+                        self.logger.info(f"[服务器] 错误: {e}")
         
         except KeyboardInterrupt:
-            print("\n[服务器] 收到中断信号，正在关闭...")
+            self.logger.warning("\n[服务器] 收到中断信号，正在关闭...")
         except Exception as e:
-            print(f"[服务器] 致命错误: {e}")
+            self.logger.info(f"[服务器] 致命错误: {e}")
         finally:
             self.stop()
     
@@ -496,7 +523,7 @@ class SocketServer:
         self.running = False
         if self.server_socket:
             self.server_socket.close()
-        print("[服务器] 服务器已关闭")
+        self.logger.info("[服务器] 服务器已关闭")
     
     def handle_client(self, client_socket: socket.socket, client_address: tuple):
         """
@@ -530,7 +557,7 @@ class SocketServer:
         )
         @endcode
         """
-        print(f"[服务器] 客户端连接: {client_address[0]}:{client_address[1]}")
+        self.logger.info(f"[服务器] 客户端连接: {client_address[0]}:{client_address[1]}")
         
         connection_id = None
         room_id = None
@@ -539,7 +566,7 @@ class SocketServer:
             # 接收登录消息
             message = Protocol.receive_message(client_socket)
             
-            print(f"[服务器] 收到消息类型: {message.message_type.name}, 来自 {client_address}")
+            self.logger.info(f"[服务器] 收到消息类型: {message.message_type.name}, 来自 {client_address}")
             
             # 处理登录消息
             if message.message_type == MessageType.LOGIN:
@@ -549,21 +576,21 @@ class SocketServer:
                 if connection_id and room_id:
                     self.handle_room_messages(client_socket, connection_id, room_id)
             else:
-                print(f"[服务器] 未知消息类型: {message.message_type}")
+                self.logger.info(f"[服务器] 未知消息类型: {message.message_type}")
                 # 发送错误响应
                 response = create_login_response(False, "请先登录")
                 Protocol.send_message(client_socket, response)
         
         except ProtocolException as e:
-            print(f"[服务器] 协议错误: {e}")
+            self.logger.info(f"[服务器] 协议错误: {e}")
         except Exception as e:
-            print(f"[服务器] 处理客户端时出错: {e}")
+            self.logger.info(f"[服务器] 处理客户端时出错: {e}")
         finally:
             # 清理连接
             if connection_id:
                 self.remove_connection(connection_id, room_id)
             client_socket.close()
-            print(f"[服务器] 客户端断开: {client_address[0]}:{client_address[1]}")
+            self.logger.info(f"[服务器] 客户端断开: {client_address[0]}:{client_address[1]}")
     
     def handle_login(self, client_socket: socket.socket, message: Message, client_address: tuple) -> tuple[int, str]:
         """
@@ -607,7 +634,7 @@ class SocketServer:
         room_name = login_req.room_name
         room_password = login_req.room_password
         
-        print(f"[服务器] 收到登录请求: 用户名={username}, 房间={room_name}")
+        self.logger.info(f"[服务器] 收到登录请求: 用户名={username}, 房间={room_name}")
         
         # 验证用户名和密码
         valid_users = {
@@ -622,7 +649,7 @@ class SocketServer:
                 message="用户名或密码错误"
             )
             Protocol.send_message(client_socket, response)
-            print(f"[服务器] 登录失败: 用户名={username}")
+            self.logger.info(f"[服务器] 登录失败: 用户名={username}")
             return None, None
         
         # 验证房间
@@ -663,7 +690,11 @@ class SocketServer:
             )
             
             Protocol.send_message(client_socket, response)
-            print(f"[服务器] 登录成功: {username}, 连接ID={connection_id}, 房间={room_name}")
+            self.logger.info(f"[服务器] 登录成功: {username}, 连接ID={connection_id}, 房间={room_name}")
+            
+            # 通知Web服务器房间信息变化
+            if self.web_server:
+                self.web_server.notify_rooms_changed()
             
             return connection_id, room.room_id
             
@@ -673,7 +704,7 @@ class SocketServer:
                 message=str(e)
             )
             Protocol.send_message(client_socket, response)
-            print(f"[服务器] 登录失败: {e}")
+            self.logger.info(f"[服务器] 登录失败: {e}")
             return None, None
     
     def handle_room_messages(self, client_socket: socket.socket, connection_id: int, room_id: str):
@@ -712,7 +743,7 @@ class SocketServer:
         if not room:
             return
         
-        print(f"[房间 {room.room_name}] 连接 {connection_id} 开始接收消息")
+        self.logger.info(f"[房间 {room.room_name}] 连接 {connection_id} 开始接收消息")
         
         while self.running:
             try:
@@ -734,13 +765,13 @@ class SocketServer:
                         self.handle_room_message(room, connection_id, message)
                 
                 else:
-                    print(f"[房间 {room.room_name}] 未知消息类型: {message.message_type}")
+                    self.logger.info(f"[房间 {room.room_name}] 未知消息类型: {message.message_type}")
             
             except ProtocolException as e:
-                print(f"[房间 {room.room_name}] 协议错误: {e}")
+                self.logger.info(f"[房间 {room.room_name}] 协议错误: {e}")
                 break
             except Exception as e:
-                print(f"[房间 {room.room_name}] 处理消息时出错: {e}")
+                self.logger.info(f"[房间 {room.room_name}] 处理消息时出错: {e}")
                 break
     
     def query_directory(self, path: str, query_type: str) -> list:
@@ -898,7 +929,7 @@ class SocketServer:
         query = message.protobuf_msg
         
         from_username = room.get_connection_info(from_connection_id).get('username', f'连接{from_connection_id}')
-        print(f"[房间 {room.room_name}] 收到目录查询: 来自 {from_username}({from_connection_id}), "
+        self.logger.info(f"[房间 {room.room_name}] 收到目录查询: 来自 {from_username}({from_connection_id}), "
               f"类型={query.query_type}, 路径={query.path}")
         
         # 查询目录信息
@@ -924,10 +955,10 @@ class SocketServer:
             
             # 发送给查询者
             if room.send_to(from_connection_id, room_msg):
-                print(f"[房间 {room.room_name}] 已发送目录查询响应给 {from_username}({from_connection_id}), "
+                self.logger.info(f"[房间 {room.room_name}] 已发送目录查询响应给 {from_username}({from_connection_id}), "
                       f"返回 {len(items)} 项")
             else:
-                print(f"[房间 {room.room_name}] 发送失败: 连接 {from_connection_id} 不存在")
+                self.logger.info(f"[房间 {room.room_name}] 发送失败: 连接 {from_connection_id} 不存在")
         
         except Exception as e:
             # 查询失败，发送错误响应
@@ -947,7 +978,7 @@ class SocketServer:
             )
             
             room.send_to(from_connection_id, room_msg)
-            print(f"[房间 {room.room_name}] 目录查询失败: {e}")
+            self.logger.info(f"[房间 {room.room_name}] 目录查询失败: {e}")
     
     def execute_file_operation(self, operation: str, path: str, content: str = "", 
                               content_bytes: bytes = b"", overwrite: bool = False, 
@@ -1129,7 +1160,7 @@ class SocketServer:
         @endcode
         """
         from_username = room.get_connection_info(from_connection_id).get('username', f'连接{from_connection_id}')
-        print(f"[房间 {room.room_name}] 收到文件操作: 来自 {from_username}({from_connection_id}), "
+        self.logger.info(f"[房间 {room.room_name}] 收到文件操作: 来自 {from_username}({from_connection_id}), "
               f"操作={file_op.operation}, 路径={file_op.path}")
         
         # 执行文件操作
@@ -1156,10 +1187,10 @@ class SocketServer:
         
         # 发送给请求者
         if room.send_to(from_connection_id, file_resp):
-            print(f"[房间 {room.room_name}] 已发送文件操作响应给 {from_username}({from_connection_id}), "
+            self.logger.info(f"[房间 {room.room_name}] 已发送文件操作响应给 {from_username}({from_connection_id}), "
                   f"操作={file_op.operation}, 结果={'成功' if success else '失败'}")
         else:
-            print(f"[房间 {room.room_name}] 发送失败: 连接 {from_connection_id} 不存在")
+            self.logger.info(f"[房间 {room.room_name}] 发送失败: 连接 {from_connection_id} 不存在")
     
     def handle_room_message(self, room: Room, from_connection_id: int, message: Message):
         """
@@ -1183,17 +1214,17 @@ class SocketServer:
         
         if to_connection_id == 0:
             # 广播给所有人（除了发送者）
-            print(f"[房间 {room.room_name}] 收到房间消息: 从 {from_username}({from_connection_id}) 广播")
+            self.logger.info(f"[房间 {room.room_name}] 收到房间消息: 从 {from_username}({from_connection_id}) 广播")
             sent_count = room.broadcast(message, exclude_connection_id=from_connection_id)
-            print(f"[房间 {room.room_name}] 已广播给 {sent_count} 个用户")
+            self.logger.info(f"[房间 {room.room_name}] 已广播给 {sent_count} 个用户")
         else:
             # 发送给指定用户（点对点）
             to_username = room.get_connection_info(to_connection_id).get('username', f'连接{to_connection_id}')
-            print(f"[房间 {room.room_name}] 收到房间消息: 从 {from_username}({from_connection_id}) 到 {to_username}({to_connection_id})")
+            self.logger.info(f"[房间 {room.room_name}] 收到房间消息: 从 {from_username}({from_connection_id}) 到 {to_username}({to_connection_id})")
             if room.send_to(to_connection_id, message):
-                print(f"[房间 {room.room_name}] 已发送给 {to_username}({to_connection_id})")
+                self.logger.info(f"[房间 {room.room_name}] 已发送给 {to_username}({to_connection_id})")
             else:
-                print(f"[房间 {room.room_name}] 发送失败: 目标连接 {to_connection_id} 不存在")
+                self.logger.info(f"[房间 {room.room_name}] 发送失败: 目标连接 {to_connection_id} 不存在")
     
     def remove_connection(self, connection_id: int, room_id: str):
         """
@@ -1231,10 +1262,14 @@ class SocketServer:
             
             # 如果房间为空，可以选择删除房间
             if len(room.connections) == 0:
-                print(f"[服务器] 房间 {room.room_name} 已清空，删除房间")
+                self.logger.info(f"[服务器] 房间 {room.room_name} 已清空，删除房间")
                 del self.rooms[room_id]
                 if room.room_name in self.room_by_name:
                     del self.room_by_name[room.room_name]
+            
+            # 通知Web服务器房间信息变化
+            if self.web_server:
+                self.web_server.notify_rooms_changed()
 
 
 def main():
@@ -1244,14 +1279,34 @@ def main():
     # 解析命令行参数
     host = '0.0.0.0'
     port = 8888
+    web_port = 5000
+    enable_web = True
     
     if len(sys.argv) >= 2:
         port = int(sys.argv[1])
     if len(sys.argv) >= 3:
         host = sys.argv[2]
+    if len(sys.argv) >= 4:
+        web_port = int(sys.argv[3])
+    if len(sys.argv) >= 5:
+        enable_web = sys.argv[4].lower() in ('true', '1', 'yes', 'on')
     
-    # 创建并启动服务器
+    # 创建Socket服务器
     server = SocketServer(host, port)
+    
+    # 启动Web服务器（如果启用）
+    if enable_web:
+        try:
+            from web_server import WebServer
+            server.web_server = WebServer(server, host='0.0.0.0', port=web_port)
+            server.web_server.start()
+        except ImportError as e:
+            print(f"[警告] 无法启动Web服务器: {e}")
+            print("[提示] 请确保已安装 Flask 和 psutil: pip install flask psutil")
+        except Exception as e:
+            print(f"[警告] Web服务器启动失败: {e}")
+    
+    # 启动Socket服务器
     server.start()
 
 
